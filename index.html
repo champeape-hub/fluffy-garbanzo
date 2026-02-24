@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Khan Real Estate Agency CRM</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+        import { getAuth, onAuthStateChanged, signInAnonymously, signInWithCustomToken, signOut } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+        import { getFirestore, collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+
+        // --- Firebase Core Config ---
+        let app, auth, db;
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'khan-crm-v1';
+        
+        // --- Initialization with fallback ---
+        try {
+            const firebaseConfig = typeof __firebase_config !== 'undefined' 
+                ? JSON.parse(__firebase_config) 
+                : { apiKey: "", projectId: "demo-project" };
+            
+            app = initializeApp(firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+        } catch (e) {
+            console.error("Firebase Error:", e);
+        }
+
+        let currentUser = null;
+        let language = 'en';
+        let activeSection = 'clients';
+
+        const labels = {
+            en: {
+                dashboard: "Dashboard", clients: "Clients", sellers: "Sellers", buyers: "Buyers",
+                agents: "Agents", properties: "Properties", followups: "Follow-Ups", 
+                commission: "Commission", logout: "Logout", addNew: "Add New", 
+                edit: "Edit", delete: "Delete", name: "Name", phone: "Phone",
+                address: "Address", save: "Save", cancel: "Cancel", toggleLang: "اردو",
+                loading: "Loading...", price: "Price", amount: "Amount", notes: "Notes"
+            },
+            ur: {
+                dashboard: "ڈیش بورڈ", clients: "کلائنٹس", sellers: "بیچنے والے", buyers: "خریدار",
+                agents: "ایجنٹس", properties: "پراپرٹیز", followups: "فالو اپ", 
+                commission: "کمیشن", logout: "لاگ آوٹ", addNew: "نیا شامل کریں", 
+                edit: "ترمیم", delete: "حذف کریں", name: "نام", phone: "فون",
+                address: "پتہ", save: "محفوظ کریں", cancel: "منسوخ", toggleLang: "English",
+                loading: "لوڈنگ...", price: "قیمت", amount: "رقم", notes: "نوٹس"
+            }
+        };
+
+        const t = (k) => labels[language][k] || k;
+
+        // --- Main UI Rendering ---
+        const renderApp = () => {
+            const root = document.getElementById('root');
+            if (!currentUser) {
+                root.innerHTML = `
+                    <div class="min-h-screen flex items-center justify-center bg-slate-100 p-4">
+                        <div class="bg-white p-8 rounded-3xl shadow-2xl w-full max-w-sm text-center">
+                            <h1 class="text-3xl font-extrabold text-blue-600 mb-2">Khan CRM</h1>
+                            <p class="text-slate-500 mb-8">Real Estate Management System</p>
+                            <button id="loginBtn" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 rounded-2xl shadow-lg transition transform active:scale-95">
+                                Open Dashboard
+                            </button>
+                        </div>
+                    </div>`;
+                document.getElementById('loginBtn').onclick = startAuth;
+                return;
+            }
+
+            root.innerHTML = `
+                <div class="flex flex-col md:flex-row min-h-screen bg-slate-50">
+                    <aside class="w-full md:w-64 bg-slate-900 text-white flex flex-col p-4">
+                        <div class="text-xl font-bold p-4 mb-4 border-b border-slate-800 flex justify-between items-center">
+                            <span>Khan CRM</span>
+                            <button id="langBtn" class="text-xs bg-slate-800 px-2 py-1 rounded">${t('toggleLang')}</button>
+                        </div>
+                        <nav class="flex-1 space-y-1">
+                            ${['clients', 'sellers', 'buyers', 'agents', 'properties', 'followups', 'commission'].map(s => `
+                                <button onclick="window.changeSection('${s}')" class="w-full text-left px-4 py-3 rounded-xl transition ${activeSection === s ? 'bg-blue-600' : 'hover:bg-slate-800 text-slate-400'}">
+                                    ${t(s)}
+                                </button>
+                            `).join('')}
+                        </nav>
+                        <button id="outBtn" class="mt-4 p-3 bg-red-500/10 text-red-400 rounded-xl hover:bg-red-500 hover:text-white transition">
+                            ${t('logout')}
+                        </button>
+                    </aside>
+                    <main class="flex-1 flex flex-col h-screen">
+                        <header class="bg-white p-4 border-b flex justify-between items-center shadow-sm">
+                            <h2 class="text-xl font-bold text-slate-800 capitalize">${t(activeSection)}</h2>
+                            <button onclick="window.openForm()" class="bg-blue-600 text-white px-5 py-2 rounded-xl font-bold shadow-md">+ ${t('addNew')}</button>
+                        </header>
+                        <div id="dataView" class="flex-1 overflow-auto p-4 md:p-8 space-y-4">
+                            <div class="text-center py-10 text-slate-400 animate-pulse">${t('loading')}</div>
+                        </div>
+                    </main>
+                </div>
+                <div id="modal" class="hidden fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+                    <div class="bg-white w-full max-w-md rounded-3xl p-6 shadow-2xl">
+                        <h3 id="mTitle" class="text-xl font-bold mb-6"></h3>
+                        <div id="mFields" class="space-y-4"></div>
+                        <div class="flex gap-3 mt-8">
+                            <button onclick="window.closeModal()" class="flex-1 py-3 bg-slate-100 rounded-xl font-bold">${t('cancel')}</button>
+                            <button id="mSave" class="flex-1 py-3 bg-blue-600 text-white rounded-xl font-bold shadow-lg">${t('save')}</button>
+                        </div>
+                    </div>
+                </div>`;
+
+            document.getElementById('langBtn').onclick = () => { language = language === 'en' ? 'ur' : 'en'; renderApp(); };
+            document.getElementById('outBtn').onclick = () => signOut(auth);
+            fetchData();
+        };
+
+        const startAuth = async () => {
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (e) { alert("Auth failed: Try refreshing or using a different browser."); }
+        };
+
+        window.changeSection = (s) => { activeSection = s; renderApp(); };
+        window.closeModal = () => document.getElementById('modal').classList.add('hidden');
+
+        const fetchData = () => {
+            if (!currentUser) return;
+            const path = `artifacts/${appId}/users/${currentUser.uid}/${activeSection}`;
+            onSnapshot(collection(db, path), (snap) => {
+                const view = document.getElementById('dataView');
+                if (!view) return;
+                if (snap.empty) { view.innerHTML = `<div class="text-center py-20 text-slate-300">No data in ${activeSection}</div>`; return; }
+                view.innerHTML = '';
+                snap.forEach(d => {
+                    const data = d.data();
+                    const card = document.createElement('div');
+                    card.className = "bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex justify-between items-center";
+                    card.innerHTML = `
+                        <div>
+                            <p class="font-bold text-slate-800 text-lg">${data.name || 'Untitled'}</p>
+                            <p class="text-sm text-slate-500">${data.phone || ''}</p>
+                            ${data.price || data.amount ? `<p class="text-blue-600 font-bold mt-1">${data.price || data.amount}</p>` : ''}
+                        </div>
+                        <div class="flex gap-2">
+                            <button onclick='window.openForm("${d.id}", ${JSON.stringify(data).replace(/'/g, "&apos;")})' class="p-2 text-amber-600 hover:bg-amber-50 rounded-lg">Edit</button>
+                            <button onclick="window.delDoc('${d.id}')" class="p-2 text-red-500 hover:bg-red-50 rounded-lg">Del</button>
+                        </div>`;
+                    view.appendChild(card);
+                });
+            });
+        };
+
+        window.openForm = (id = null, data = {}) => {
+            const m = document.getElementById('modal');
+            document.getElementById('mTitle').innerText = id ? t('edit') : t('addNew');
+            let f = `
+                <input id="fName" placeholder="${t('name')}" value="${data.name || ''}" class="w-full p-3 bg-slate-50 border rounded-xl outline-none focus:ring-2 ring-blue-500">
+                <input id="fPhone" placeholder="${t('phone')}" value="${data.phone || ''}" class="w-full p-3 bg-slate-50 border rounded-xl outline-none focus:ring-2 ring-blue-500">`;
+            
+            if (activeSection === 'properties') f += `<input id="fPrice" placeholder="${t('price')}" value="${data.price || ''}" class="w-full p-3 bg-slate-50 border rounded-xl outline-none focus:ring-2 ring-blue-500">`;
+            if (activeSection === 'commission' || activeSection === 'followups') f += `<input id="fAmt" placeholder="${t('amount')}" value="${data.amount || ''}" class="w-full p-3 bg-slate-50 border rounded-xl outline-none focus:ring-2 ring-blue-500">`;
+            
+            document.getElementById('mFields').innerHTML = f;
+            m.classList.remove('hidden');
+            document.getElementById('mSave').onclick = async () => {
+                const docData = {
+                    name: document.getElementById('fName').value,
+                    phone: document.getElementById('fPhone').value,
+                    updatedAt: new Date().toISOString()
+                };
+                if (document.getElementById('fPrice')) docData.price = document.getElementById('fPrice').value;
+                if (document.getElementById('fAmt')) docData.amount = document.getElementById('fAmt').value;
+                
+                const path = `artifacts/${appId}/users/${currentUser.uid}/${activeSection}`;
+                id ? await updateDoc(doc(db, path, id), docData) : await addDoc(collection(db, path), docData);
+                window.closeModal();
+            };
+        };
+
+        window.delDoc = async (id) => {
+            if (confirm("Delete this?")) {
+                const path = `artifacts/${appId}/users/${currentUser.uid}/${activeSection}`;
+                await deleteDoc(doc(db, path, id));
+            }
+        };
+
+        onAuthStateChanged(auth, u => { currentUser = u; renderApp(); });
+    </script>
+</head>
+<body class="antialiased">
+    <div id="root"></div>
+</body>
+</html>
